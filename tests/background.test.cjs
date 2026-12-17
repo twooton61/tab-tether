@@ -5,12 +5,14 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(require.resolve('../background.js'), 'utf8');
 
-function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling = false, rules = [], session = {} } = {}) {
+function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling = false, rules = [], session = {}, known = [] } = {}) {
   const groups = new Map(initialGroups.map((group) => [group.id, { ...group }]));
   const tabs = new Map(activeTabs.map((tab) => [tab.id, { ...tab }]));
   const storage = { ...session };
   const synced = { urlRules: rules };
-  const local = {};
+  const local = { knownGroups: known };
+  const badges = new Map();
+  const popups = [];
   const joined = [];
   const errors = [];
   const settling = [];
@@ -122,9 +124,16 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
         return { ...group };
       },
     },
-    action: { onClicked: event() },
+    action: {
+      setBadgeBackgroundColor: async () => {},
+      setBadgeText: async ({ tabId, text }) => { badges.set(tabId, { ...badges.get(tabId), text }); },
+      setTitle: async ({ tabId, title }) => { badges.set(tabId, { ...badges.get(tabId), title }); },
+      setPopup: async ({ tabId, popup }) => { badges.set(tabId, { ...badges.get(tabId), popup }); },
+      openPopup: async ({ windowId }) => { popups.push(windowId); },
+    },
     runtime: {
       onInstalled: event(), onStartup: event(), openOptionsPage: async () => {},
+      getManifest: () => ({ action: { default_title: 'Open URL rules', default_popup: 'popup.html' } }),
       onMessage: event(),
     },
     windows: {
@@ -151,7 +160,7 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
   });
   vm.runInContext(source, context);
   return {
-    chrome, groups, tabs, joined, errors, settling, synced, local, clock,
+    chrome, groups, tabs, joined, errors, settling, synced, local, badges, popups, clock,
     windowChanges, removedWindows,
     expanded: (windowId) => [...groups.values()]
       .filter((group) => group.windowId === windowId && !group.collapsed).map((group) => group.id),
@@ -807,10 +816,92 @@ test('grouped settings route each active line and ignore commented lines', async
   }
 });
 
+const openSavedGroup = async (app, id, title, collapsed = true) => {
+  app.groups.set(id, named(id, title, 1, collapsed));
+  await app.chrome.tabGroups.onCreated.emit({ ...app.groups.get(id) });
+};
+
+test('a link for a closed saved group waits in place, then joins that group when it opens', async () => {
+  const source = newTab('https://3.basecamp.com/3091894/calendar', { id: 9, groupId: 1 });
+  const app = setup([named(1, 'Oodle', 1, false)], [source], {
+    rules: [rule('https://3.basecamp.com/3091894/buckets/46017775/*', 'Miami')],
+    known: ['Oodle', 'Miami'],
+  });
+  await app.chrome.tabs.onCreated.emit(newTab(
+    'https://3.basecamp.com/3091894/buckets/46017775/card_tables/cards/10358896314',
+    { groupId: 1, openerTabId: 9, active: true },
+  ));
+  await drain(app);
+  assert.deepEqual(app.joined, []);
+  assert.deepEqual([...app.groups.keys()], [1]);
+  assert.equal(app.tabs.get(10).groupId, 1);
+  assert.deepEqual({ ...app.badges.get(10) }, {
+    text: '\u2192',
+    title: 'Open the "Miami" tab group to move this tab into it.',
+    popup: 'waiting.html?group=Miami',
+  });
+  assert.deepEqual(app.popups, [1]);
+
+  await openSavedGroup(app, 5, 'Miami');
+  await drain(app);
+  assert.equal(app.tabs.get(10).groupId, 5);
+  assert.deepEqual({ ...app.badges.get(10) }, { text: '', title: 'Open URL rules', popup: 'popup.html' });
+  assert.deepEqual(app.expanded(1), [5]);
+  assert.deepEqual(app.errors, []);
+});
+
+test('an external link for a closed saved group uses the expanded group until the saved group opens', async () => {
+  const app = setup([group(1)], [], { rules: [rule()], known: ['Project'] });
+  await app.chrome.tabs.onCreated.emit(newTab('https://example.com/project/1'));
+  await drain(app);
+  assert.deepEqual(app.joined, [{ groupId: 1, tabIds: 10 }]);
+
+  await openSavedGroup(app, 5, 'Project');
+  await drain(app);
+  assert.equal(app.tabs.get(10).groupId, 5);
+  assert.deepEqual(app.expanded(1), [1]);
+  assert.equal(app.groups.get(5).collapsed, true);
+});
+
+test('a group the extension created is reused as a saved group after it closes', async () => {
+  const app = setup([group(1)], [], { rules: [rule()] });
+  await app.chrome.tabs.onCreated.emit(newTab('https://example.com/project/1'));
+  await drain(app);
+  const created = app.tabs.get(10).groupId;
+  assert.equal(app.groups.get(created).title, 'Project');
+  assert.deepEqual([...app.local.knownGroups], ['Project']);
+
+  app.groups.delete(created);
+  await app.chrome.tabGroups.onRemoved.emit(named(created, 'Project'));
+  await app.chrome.tabs.onRemoved.emit(10);
+  await app.chrome.tabs.onCreated.emit(newTab('https://example.com/project/2', { id: 11 }));
+  await drain(app);
+  assert.equal(app.tabs.get(11).groupId, 1);
+  assert.deepEqual([...app.groups.keys()], [1]);
+});
+
+test('waiting tabs stay put after manual moves or navigation away', async () => {
+  for (const change of ['manual', 'navigate']) {
+    const app = setup([group(1), named(2, 'Other')], [], { rules: [rule()], known: ['Project'] });
+    await app.chrome.tabs.onCreated.emit(newTab('https://example.com/project/1'));
+    await drain(app);
+    assert.equal(app.badges.get(10).text, '→');
+    if (change === 'manual') await app.chrome.tabs.onUpdated.emit(10, { groupId: 2 });
+    if (change === 'navigate') await app.chrome.tabs.onUpdated.emit(10, { url: 'https://unmatched.com/' });
+    await drain(app);
+    assert.equal(app.badges.get(10).popup, 'popup.html');
+    await openSavedGroup(app, 5, 'Project');
+    await drain(app);
+    assert.equal(app.tabs.get(10).groupId, change === 'manual' ? 2 : 1);
+    assert.deepEqual({ ...app.badges.get(10) }, { text: '', title: 'Open URL rules', popup: 'popup.html' });
+    assert.deepEqual(app.errors, []);
+  }
+});
+
 test('an outside link in a new window moves to the open group in another window', async () => {
   // Brave opened issue links in a new window, which used to get a duplicate Miami group.
   const app = setup([named(1, 'Miami', 1, false)], [], {
-    rules: [rule('https://github.com/ThinkOodle/miami-astro-website/*', 'Miami')],
+    rules: [rule('https://github.com/ThinkOodle/miami-astro-website/*', 'Miami')], known: ['Miami'],
   });
   await app.chrome.windows.onCreated.emit({ id: 4, type: 'normal' });
   await app.chrome.tabs.onCreated.emit(newTab(
@@ -889,6 +980,55 @@ test('the activity log keeps the most recent 300 entries', async () => {
   assert.equal(app.local.activityLog.length, 300);
   assert.equal(app.local.activityLog[0].at, 1);
   assert.deepEqual({ ...app.local.activityLog.at(-1) }, { at: 1000, event: 'window-created', windowId: 7, type: 'normal' });
+});
+
+test('renaming a group forgets its old title, so a rule for that title creates a group again', async () => {
+  const app = setup([named(1, 'Project', 1, false)], [], { rules: [rule()] });
+  await app.chrome.runtime.onStartup.emit();
+  assert.deepEqual([...app.local.knownGroups], ['Project']);
+  await app.chrome.tabGroups.update(1, { title: 'Renamed' });
+  await drain(app);
+  assert.deepEqual([...app.local.knownGroups], ['Renamed']);
+  await app.chrome.tabs.onCreated.emit(newTab('https://example.com/project/1'));
+  await drain(app);
+  assert.equal(app.groups.get(app.tabs.get(10).groupId).title, 'Project');
+});
+
+test('the waiting popup opens once per wait, for a background tab when it becomes active', async () => {
+  const app = setup([group(1)], [], { rules: [rule()], known: ['Project'] });
+  await app.chrome.tabs.onCreated.emit(newTab('https://example.com/project/1', { active: false }));
+  await new Promise(setImmediate);
+  await app.chrome.tabs.onActivated.emit({ tabId: 99, windowId: 1 });
+  assert.equal(app.badges.get(10).popup, 'waiting.html?group=Project');
+  assert.deepEqual(app.popups, []);
+
+  app.tabs.get(10).active = true;
+  await drain(app);
+  assert.deepEqual(app.popups, [1]);
+  await app.chrome.tabs.onUpdated.emit(10, { url: 'https://example.com/project/2' });
+  await app.chrome.tabs.onActivated.emit({ tabId: 99, windowId: 1 });
+  await drain(app);
+  assert.deepEqual(app.popups, [1]);
+  assert.deepEqual(app.errors, []);
+});
+
+test('a refused popup keeps the badge and tries again on the next activation', async () => {
+  const app = setup([group(1)], [], { rules: [rule()], known: ['Project'] });
+  let refuse = true;
+  const open = app.chrome.action.openPopup;
+  app.chrome.action.openPopup = async (options) => {
+    if (refuse) throw new Error('Could not find an active browser window.');
+    return open(options);
+  };
+  await app.chrome.tabs.onCreated.emit(newTab('https://example.com/project/1', { active: true }));
+  await new Promise(setImmediate);
+  assert.equal(app.badges.get(10).text, '\u2192');
+  assert.deepEqual(app.popups, []);
+  refuse = false;
+  await app.chrome.tabs.onActivated.emit({ tabId: 99, windowId: 1 });
+  await drain(app);
+  assert.deepEqual(app.popups, [1]);
+  assert.deepEqual(app.errors, []);
 });
 
 // Group 1 (expanded) holds tabs 10 and 11. Group 2 (collapsed) holds tab 20.

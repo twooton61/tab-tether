@@ -59,6 +59,8 @@ function log(event, details = {}) {
 const key = (windowId) => `window:${windowId}`;
 const routeKey = (tabId) => `route:${tabId}`;
 const navigationKey = (tabId) => `navigation:${tabId}`;
+const waitingKey = (tabId) => `waiting:${tabId}`;
+const groupTitleKey = (groupId) => `groupTitle:${groupId}`;
 const destination = (tab) => tab.pendingUrl || tab.url || '';
 const isRoutableUrl = (url) => /^(https?|chrome-extension|chrome|brave):\/\//.test(url);
 const isWaitingUrl = (url) => !url || /^(about:blank|chrome:\/\/newtab\/|brave:\/\/newtab\/)$/.test(url);
@@ -136,6 +138,8 @@ async function rememberActive(tab, entry) {
 chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
   const at = Date.now();
   return serially(async () => {
+    // A background tab that waits for a saved group shows its popup when you switch to it.
+    await showWaitingPopup(tabId, windowId);
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     if (tab && await keepClosedTabGroup(windowId, at, tab.groupId)) return;
     await rememberActive(tab ?? { id: tabId, windowId }, await readEntry(windowId));
@@ -149,6 +153,9 @@ async function seed() {
   await chrome.storage.session.set(
     Object.fromEntries(active.map((tab) => [key(tab.windowId), { current: tab.id }])),
   );
+  for (const group of await chrome.tabGroups.query({})) {
+    await rememberGroup(group);
+  }
   const expanded = await chrome.tabGroups.query({ collapsed: false });
   const windowIds = new Set(expanded.map((group) => group.windowId));
   for (const windowId of windowIds) {
@@ -217,6 +224,11 @@ chrome.tabs.onUpdated.addListener((tabId, changes) => {
       const active = tab && await readEntry(tab.windowId);
       if (active?.current === tabId) await rememberActive(tab, active);
     }
+    // A tab moved or pinned by hand no longer waits for a saved group.
+    const waiting = (await chrome.storage.session.get(waitingKey(tabId)))[waitingKey(tabId)];
+    if (waiting && (changes.pinned || (changes.groupId !== undefined && changes.groupId !== waiting.groupId))) {
+      await setWaiting({ id: tabId }, null);
+    }
     if (changes.url === undefined) {
       // A restored or manually placed blank tab keeps its initial destination.
       if (((assignedDuringPlacement && !entry) || manuallyPlaced) && isWaitingUrl(previous?.url)) {
@@ -250,6 +262,7 @@ chrome.tabs.onRemoved.addListener((tabId, { windowId, isWindowClosing } = {}) =>
   return serially(async () => {
     await chrome.storage.session.remove(routeKey(tabId));
     await chrome.storage.session.remove(navigationKey(tabId));
+    await chrome.storage.session.remove(waitingKey(tabId));
     if (isWindowClosing || windowId === undefined) return;
     const entry = await readEntry(windowId);
     if (entry.current === tabId && entry.groupId !== undefined
@@ -259,12 +272,106 @@ chrome.tabs.onRemoved.addListener((tabId, { windowId, isWindowClosing } = {}) =>
   });
 });
 
-chrome.tabGroups.onCreated.addListener((group) =>
-  log('group-created', { groupId: group.id, windowId: group.windowId, title: group.title }),
-);
-chrome.tabGroups.onRemoved.addListener((group) =>
-  log('group-removed', { groupId: group.id, windowId: group.windowId, title: group.title }),
-);
+// Group titles seen in any window, kept across restarts. Browsers save closed
+// groups, but extensions cannot list or reopen them. A known title that is not
+// open anywhere is most likely such a saved group.
+async function knownGroups() {
+  const { knownGroups: titles = [] } = await chrome.storage.local.get('knownGroups');
+  return titles;
+}
+
+async function rememberGroup(group) {
+  const titleKey = groupTitleKey(group.id);
+  const previous = (await chrome.storage.session.get(titleKey))[titleKey];
+  if (previous === group.title) return;
+  if (previous !== undefined) {
+    void log('group-renamed', { groupId: group.id, windowId: group.windowId, from: previous, to: group.title });
+  }
+  await chrome.storage.session.set({ [titleKey]: group.title });
+  let titles = await knownGroups();
+  // A renamed group no longer stands for its old title.
+  // Query all groups because the title filter treats `*` as a wildcard.
+  if (previous && !(await chrome.tabGroups.query({})).some((other) => other.title === previous)) {
+    titles = titles.filter((title) => title !== previous);
+  }
+  if (group.title && !titles.includes(group.title)) titles = [...titles, group.title];
+  await chrome.storage.local.set({ knownGroups: titles });
+}
+
+// A tab waiting for a closed saved group gets a badge and a popup on the
+// extension icon. Both name the group to open, because only the user can open it.
+const DEFAULT_TITLE = chrome.runtime.getManifest().action.default_title;
+const DEFAULT_POPUP = chrome.runtime.getManifest().action.default_popup ?? '';
+chrome.action.setBadgeBackgroundColor({ color: '#c026d3' }).catch(() => {});
+
+async function setWaiting(tab, waiting) {
+  const stored = (await chrome.storage.session.get(waitingKey(tab.id)))[waitingKey(tab.id)];
+  if (!waiting && !stored) return;
+  // The tab can close at any time; its action settings go with it.
+  const action = (method, details) => chrome.action[method]({ tabId: tab.id, ...details }).catch(() => {});
+  if (!waiting) {
+    await chrome.storage.session.remove(waitingKey(tab.id));
+    await action('setBadgeText', { text: '' });
+    await action('setTitle', { title: DEFAULT_TITLE });
+    await action('setPopup', { popup: DEFAULT_POPUP });
+    return;
+  }
+  const shown = stored?.groupName === waiting.groupName && Boolean(stored.shown);
+  await chrome.storage.session.set({ [waitingKey(tab.id)]: { ...waiting, shown } });
+  await action('setBadgeText', { text: '\u2192' });
+  await action('setTitle', { title: `Open the "${waiting.groupName}" tab group to move this tab into it.` });
+  await action('setPopup', { popup: `waiting.html?group=${encodeURIComponent(waiting.groupName)}` });
+  if (tab.active) await showWaitingPopup(tab.id, tab.windowId);
+}
+
+// Open the popup once per wait, when the waiting tab is in front. If the
+// browser refuses, for example while its window is not focused, the badge
+// stays and clicking the icon shows the same popup.
+async function showWaitingPopup(tabId, windowId) {
+  const waiting = (await chrome.storage.session.get(waitingKey(tabId)))[waitingKey(tabId)];
+  if (!waiting || waiting.shown) return;
+  try {
+    await chrome.action.openPopup({ windowId });
+  } catch {
+    return;
+  }
+  await chrome.storage.session.set({ [waitingKey(tabId)]: { ...waiting, shown: true } });
+}
+
+// When the user opens a saved group, move in the tabs that waited for it.
+async function joinOpenedGroup(group) {
+  if (!group.title) return;
+  const { urlRules = [] } = await chrome.storage.sync.get('urlRules');
+  for (const tab of await chrome.tabs.query({ windowId: group.windowId })) {
+    const waiting = (await chrome.storage.session.get(waitingKey(tab.id)))[waitingKey(tab.id)];
+    if (waiting?.groupName !== group.title) continue;
+    const opened = await chrome.tabGroups.get(group.id).catch(() => null);
+    if (opened?.title !== group.title || opened.windowId !== group.windowId) return;
+    const current = await chrome.tabs.get(tab.id).catch(() => null);
+    const stillWaiting = current && !current.pinned && current.windowId === group.windowId
+      && current.groupId === waiting.groupId
+      && UrlRules.firstMatch(urlRules, destination(current))?.groupName === group.title;
+    if (stillWaiting) {
+      await chrome.tabs.group({ groupId: group.id, tabIds: current.id });
+      if (current.active) await chrome.tabGroups.update(group.id, { collapsed: false });
+    }
+    await setWaiting(tab, null);
+  }
+}
+
+const onGroupChanged = (group) => serially(async () => {
+  await rememberGroup(group);
+  await joinOpenedGroup(group);
+});
+chrome.tabGroups.onCreated.addListener((group) => {
+  void log('group-created', { groupId: group.id, windowId: group.windowId, title: group.title });
+  return onGroupChanged(group);
+});
+chrome.tabGroups.onUpdated.addListener(onGroupChanged);
+chrome.tabGroups.onRemoved.addListener((group) => {
+  void log('group-removed', { groupId: group.id, windowId: group.windowId, title: group.title });
+  return serially(() => chrome.storage.session.remove(groupTitleKey(group.id)));
+});
 
 // Move a tab into a group that is open in another window, and follow it there
 // when it is the active tab. Close the window it leaves if nothing is left.
@@ -295,13 +402,18 @@ async function placeTab(tab, isCurrent, expectedGroupId, fallback = true) {
   const version = placementVersions.get(tab.id);
   const url = destination(tab);
   const { urlRules = [] } = await chrome.storage.sync.get('urlRules');
-  const rule = UrlRules.firstMatch(urlRules, url);
+  let rule = UrlRules.firstMatch(urlRules, url);
   const groups = rule ? await chrome.tabGroups.query({}) : [];
   let group = groups.find((candidate) => candidate.windowId === tab.windowId && candidate.title === rule.groupName);
   // Do not duplicate a group that is open in another window either. Browsers
   // save each new group, so a duplicate also adds another saved group.
   const named = rule && !group ? groups.filter((candidate) => candidate.title === rule.groupName) : [];
   const elsewhere = named.find((candidate) => !candidate.collapsed) ?? named[0];
+  // Do not duplicate a closed saved group. Until the user opens it, the tab
+  // is placed as if no rule matched.
+  const savedGroupName = rule && !groups.some((candidate) => candidate.title === rule.groupName)
+    && (await knownGroups()).includes(rule.groupName) ? rule.groupName : undefined;
+  if (savedGroupName) rule = null;
   if (!rule) group = fallback ? await pickGroup(tab) : null;
   // Picking a destination uses async APIs; respect changes during it too.
   const latest = await chrome.tabs.get(tab.id).catch(() => null);
@@ -311,6 +423,12 @@ async function placeTab(tab, isCurrent, expectedGroupId, fallback = true) {
   }
   if (isWaitingUrl(url)) {
     await chrome.storage.session.set({ [routeKey(tab.id)]: { groupId: group?.id ?? expectedGroupId } });
+  }
+  await setWaiting(latest, savedGroupName
+    ? { groupName: savedGroupName, groupId: group?.id ?? latest.groupId }
+    : null);
+  if (savedGroupName) {
+    void log('waiting-for-saved-group', { tabId: tab.id, windowId: tab.windowId, groupName: savedGroupName, url });
   }
   if (!group && !rule) return;
   const details = { tabId: tab.id, windowId: tab.windowId, groupName: rule?.groupName ?? group.title, url };

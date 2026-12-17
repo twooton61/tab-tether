@@ -123,6 +123,19 @@ Some outside links, such as links clicked in another app, open in a new browser
 window. The browser decides this, not the extension. With the rule above, such
 a link still lands in the group you already have open.
 
+The extension does not duplicate a closed saved group. Browsers give extensions
+no way to open saved groups. The tab opens in the place it gets without a rule.
+An arrow badge on the extension icon marks that tab, and its tooltip names the
+group to open. The extension's popup opens from the icon with the same message.
+Close the popup to dismiss it, or click **Add to a group** to add a rule instead. For a background tab, the popup opens when you
+switch to that tab. It opens once for each wait, and clicking the icon shows it
+again. When you open the saved group from the bookmarks bar, the tab moves into
+it. Moving or pinning the tab first clears the badge and popup. A new URL that
+the rule does not match clears them too. The extension recognizes a saved group by its name only after it sees
+that group open once.
+If you rename a group, the old name no longer counts as saved. If you delete a
+saved group, open a new group with that name once to let rules use it again.
+
 Links opened in a new tab follow matching rules even when the browser gives
 them their opener's group first. Without a matching rule, they keep that group.
 
@@ -146,7 +159,7 @@ Disable the extension to return to the browser's usual behavior.
 ## Activity log
 
 The Options page lists the latest 300 events on this device, newest first: tabs
-and windows the browser opened, groups that were created or removed,
+and windows the browser opened, groups that were created, renamed, or removed,
 and where the extension placed each routed tab and why. Use it to trace a tab
 that ended up somewhere unexpected. **Copy log** copies the list, and
 **Clear log** empties it. The log stays in local storage and includes the URLs
@@ -162,11 +175,14 @@ The extension uses Manifest V3 and a background service worker:
   while the service worker sleeps. This helps choose a group if several are
   briefly expanded at once. It also remembers each tab's last URL to distinguish
   later navigation from initial restore notifications.
-- `chrome.storage.local` keeps the activity log.
+- `chrome.storage.local` remembers the names of groups the extension saw open, to
+  recognize closed saved groups, and keeps the activity log.
 - `rules.js` shares URL-pattern validation and matching with the Options page.
 - `options.html`, `options.css`, and `options.js` provide the rule editor.
 - `popup.html`, `popup.css`, and `popup.js` provide the icon's popup that adds
   the current tab's URL to a group.
+- `waiting.html`, `waiting.css`, and `waiting.js` provide the popup that names a
+  closed saved group to open.
 - `manifest.json` declares the service worker, permissions, and extension icons.
 - `icon.svg` is the editable source for the PNG files in `icons/`.
 
@@ -178,8 +194,8 @@ The extension requests three permissions:
   that has its group open.
 - `tabGroups` lets it find expanded groups and collapse the others.
 - `storage` lets it remember tab IDs and last URLs for the current browser session and save
-  URL rules in browser sync storage. Rules may be synced by your browser. The activity log,
-  including the URLs it lists, stays in local storage on this device.
+  URL rules in browser sync storage. Rules may be synced by your browser. Group names
+  and the activity log, including the URLs it lists, stay in local storage on this device.
 
 It has no content scripts, analytics, or network requests. It does not read page
 contents or send browsing data anywhere.

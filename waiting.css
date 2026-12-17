@@ -1,0 +1,5 @@
+body { width: 320px; padding: 16px; box-sizing: border-box; font-size: 14px; }
+h1 { margin: 0 0 8px; font-size: 17px; line-height: 1.3; }
+p { margin: 0 0 14px; }
+#group { overflow-wrap: anywhere; }
+#dismiss { background: #2858bc; border-color: #2858bc; color: white; }
