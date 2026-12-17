@@ -15,7 +15,8 @@
       Start a line with <code>#</code> to disable it. The first matching line wins,
       reading groups from top to bottom.</p>
     <p class="note">Use <code>*</code> for any text, including slashes. A trailing <code>/*</code>
-      also matches the root path. Queries and fragments are ignored.
+      also matches the root path. Queries are ignored. Fragments are ignored unless
+      the line includes <code>#</code>, as in <code>https://app.contentstack.com/#!/stack/*</code>.
       Use <code>chrome-extension://*/*</code> for all extension pages,
       or replace the host <code>*</code> with one extension's ID.
       Browser pages work too: <code>brave://extensions/*</code> or <code>chrome://settings/*</code>.

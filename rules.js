@@ -3,9 +3,9 @@ globalThis.UrlRules = (() => {
   function compile(pattern) {
     // A scheme-wide wildcard is a convenient shorthand for every host and path.
     const normalized = pattern.endsWith('://*') ? `${pattern}/*` : pattern;
-    const parts = /^(https?|chrome-extension|chrome|brave|\*):\/\/([^/]+)(\/[^?#]*)$/.exec(normalized);
+    const parts = /^(https?|chrome-extension|chrome|brave|\*):\/\/([^/]+)(\/[^?#]*)(?:#(.*))?$/.exec(normalized);
     if (!parts) throw new Error('Use http://, https://, *://, chrome-extension://, chrome://, or brave://, a host, and a path (e.g. /*).');
-    const [, scheme, authority, path] = parts;
+    const [, scheme, authority, path, fragment] = parts;
     const hostParts = /^(\*|(?:\*\.)?[^:*\s]+)(?::(\*|\d+))?$/.exec(authority);
     if (!hostParts) throw new Error('Use an exact host, *.example.com, or *.');
     const host = hostParts[1].toLowerCase();
@@ -26,9 +26,10 @@ globalThis.UrlRules = (() => {
     }
     const port = hostParts[2];
     if (port && port !== '*' && Number(port) > 65535) throw new Error('Port must be 0 through 65535.');
-    const escaped = path.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
-    const pathRegex = new RegExp(`^${escaped}$`);
-    const root = path.endsWith('/*') ? path.slice(0, -2) : null;
+    const pathMatches = wildcard(path);
+    // Single-page apps such as Contentstack keep their route in the fragment
+    // (#!/stack/...). A pattern without # still ignores the fragment.
+    const fragmentMatches = fragment === undefined ? () => true : wildcard(fragment);
     return (value) => {
       let url;
       try { url = new URL(value); } catch { return false; }
@@ -42,8 +43,16 @@ globalThis.UrlRules = (() => {
       if (host !== '*' && hostname !== baseHost && !(host.startsWith('*.') && hostname.endsWith(`.${baseHost}`))) return false;
       const actualPort = url.port || (url.protocol === 'https:' ? '443' : '80');
       if (port && port !== '*' && Number(port) !== Number(actualPort)) return false;
-      return pathRegex.test(url.pathname) || url.pathname === root;
+      return pathMatches(url.pathname) && fragmentMatches(url.hash.slice(1));
     };
+  }
+
+  // `*` matches any text, and a trailing `/*` also matches the text before it.
+  function wildcard(pattern) {
+    const escaped = pattern.split('*').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*');
+    const regex = new RegExp(`^${escaped}$`);
+    const root = pattern.endsWith('/*') ? pattern.slice(0, -2) : null;
+    return (value) => regex.test(value) || value === root;
   }
 
   function parsePatterns(text) {

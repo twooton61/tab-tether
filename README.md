@@ -69,9 +69,14 @@ Patterns use `*` for any text, including slashes, rather than regex `.*`.
 Use `http://`, `https://`, or `*://` for either web scheme. Hosts can be exact,
 `*.example.com` (including the bare domain), or `*` for any host. Ports are
 optional; omitting a port matches any port. Paths are case-sensitive; hosts
-are not. Queries and fragments are ignored. A trailing `/*` also includes
+are not. Queries are ignored. A trailing `/*` also includes
 the root path: `/project/*` matches `/project` and its descendants, but not
 `/project-other`.
+
+Fragments are ignored unless the pattern includes `#`. Add one for single-page
+apps that keep their route after `#`, such as
+`https://app.contentstack.com/#!/stack/<stack-id>/*`. The fragment uses the same
+`*` wildcards, and a trailing `/*` also matches the text before it.
 
 Extension pages are supported with `chrome-extension://*/*` for all extensions,
 or `chrome-extension://<extension-id>/*` for one extension. Extension rules also

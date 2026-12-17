@@ -121,6 +121,19 @@ test('invalid patterns produce validation errors', () => {
   }
 });
 
+test('a pattern with # matches the URL fragment used by single-page apps', () => {
+  const matches = compile('https://app.contentstack.com/#!/stack/blt2e2bfbad92c412a3/*');
+  assert.equal(matches('https://app.contentstack.com/#!/stack/blt2e2bfbad92c412a3/entries?x=1'), true);
+  assert.equal(matches('https://app.contentstack.com/#!/stack/blt2e2bfbad92c412a3'), true);
+  assert.equal(matches('https://app.contentstack.com/?q=1#!/stack/blt2e2bfbad92c412a3/x'), true);
+  assert.equal(matches('https://app.contentstack.com/#!/stack/other/entries'), false);
+  assert.equal(matches('https://app.contentstack.com/'), false);
+  assert.equal(matches('https://app.contentstack.com/other#!/stack/blt2e2bfbad92c412a3/x'), false);
+  assert.equal(compile('https://example.com/*')('https://example.com/a#anything'), true);
+  assert.equal(compile('https://example.com/*#')('https://example.com/a'), true);
+  assert.equal(compile('https://example.com/*#')('https://example.com/a#x'), false);
+});
+
 test('first enabled valid match wins and corrupt rules are ignored', () => {
   const rules = [
     { pattern: 'bad', groupName: 'Invalid' },
