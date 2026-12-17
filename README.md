@@ -115,9 +115,9 @@ tab's window. If another window has that group open, the tab moves there
 instead, so the browser does not save a duplicate group. An expanded group with
 the name is preferred. An active tab brings that window to the front, and a
 window left with no tabs closes. The extension creates the group in the tab's
-window only when no window has it open. A routed active tab expands its group;
-a routed background tab leaves an existing group's expansion state alone,
-and newly created background groups are collapsed.
+window only when no window has it open. When a rule moves a tab into a group,
+the group expands and the tab goes to the far right, after the tabs already
+there. This applies to background links too.
 
 Some outside links, such as links clicked in another app, open in a new browser
 window. The browser decides this, not the extension. With the rule above, such
@@ -129,8 +129,9 @@ An arrow badge on the extension icon marks that tab, and its tooltip names the
 group to open. The extension's popup opens from the icon with the same message.
 Close the popup to dismiss it, or click **Add to a group** to add a rule instead. For a background tab, the popup opens when you
 switch to that tab. It opens once for each wait, and clicking the icon shows it
-again. When you open the saved group from the bookmarks bar, the tab moves into
-it. Moving or pinning the tab first clears the badge and popup. A new URL that
+again. When you open the saved group from the bookmarks bar, the tab joins the
+right end of the group and the group expands. Moving or pinning the tab first
+clears the badge and popup. A new URL that
 the rule does not match clears them too. The extension recognizes a saved group by its name only after it sees
 that group open once.
 If you rename a group, the old name no longer counts as saved. If you delete a

@@ -338,6 +338,19 @@ async function showWaitingPopup(tabId, windowId) {
   await chrome.storage.session.set({ [waitingKey(tabId)]: { ...waiting, shown: true } });
 }
 
+async function finishRuleMove(tabId, group) {
+  await retryTabEdits(async () => {
+    const members = await chrome.tabs.query({ windowId: group.windowId, groupId: group.id });
+    const tab = members.find((member) => member.id === tabId);
+    if (!tab) return;
+    // The browser can insert a tab at the left edge when it joins from the left.
+    // Move within the group to its last index so existing tabs keep their order.
+    const lastIndex = Math.max(...members.map((member) => member.index));
+    if (tab.index < lastIndex) await chrome.tabs.move(tabId, { index: lastIndex });
+    await chrome.tabGroups.update(group.id, { collapsed: false });
+  });
+}
+
 // When the user opens a saved group, move in the tabs that waited for it.
 async function joinOpenedGroup(group) {
   if (!group.title) return;
@@ -353,7 +366,7 @@ async function joinOpenedGroup(group) {
       && UrlRules.firstMatch(urlRules, destination(current))?.groupName === group.title;
     if (stillWaiting) {
       await chrome.tabs.group({ groupId: group.id, tabIds: current.id });
-      if (current.active) await chrome.tabGroups.update(group.id, { collapsed: false });
+      await finishRuleMove(current.id, opened);
     }
     await setWaiting(tab, null);
   }
@@ -388,8 +401,8 @@ async function moveToGroupElsewhere(tab, target) {
     if (active) {
       await chrome.windows.update(target.windowId, { focused: true });
       await retryTabEdits(() => chrome.tabs.update(id, { active: true }));
-      await retryTabEdits(() => chrome.tabGroups.update(target.id, { collapsed: false }));
     }
+    await finishRuleMove(id, target);
   }
   if (!(await chrome.tabs.query({ windowId })).length) {
     // Browsers usually close an emptied window themselves.
@@ -446,13 +459,13 @@ async function placeTab(tab, isCurrent, expectedGroupId, fallback = true) {
     groupId = await chrome.tabs.group({ tabIds: tab.id, createProperties: { windowId: tab.windowId } });
     // Once creation succeeds, retry naming separately to avoid creating an
     // extra group if the tab strip temporarily locks between these edits.
-    await retryTabEdits(() => chrome.tabGroups.update(groupId, { title: rule.groupName, collapsed: !latest.active }));
+    await retryTabEdits(() => chrome.tabGroups.update(groupId, { title: rule.groupName, collapsed: false }));
     void log('created-group', { ...details, groupId });
   } else if (latest.groupId !== groupId) {
     await chrome.tabs.group({ groupId, tabIds: tab.id });
+    if (rule) await finishRuleMove(tab.id, group);
     void log(rule ? 'joined-rule-group' : 'joined-expanded-group', { ...details, groupId });
-  }
-  if (rule && latest.active) {
+  } else if (rule && latest.active) {
     await retryTabEdits(() => chrome.tabGroups.update(groupId, { collapsed: false }));
   }
 }

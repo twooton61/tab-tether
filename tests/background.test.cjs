@@ -7,7 +7,20 @@ const source = fs.readFileSync(require.resolve('../background.js'), 'utf8');
 
 function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling = false, rules = [], session = {}, known = [] } = {}) {
   const groups = new Map(initialGroups.map((group) => [group.id, { ...group }]));
-  const tabs = new Map(activeTabs.map((tab) => [tab.id, { ...tab }]));
+  const tabs = new Map();
+  const tabsInWindow = (windowId) => [...tabs.values()].filter((tab) => tab.windowId === windowId);
+  const insertTab = (tab, windowId, index) => {
+    const existing = tabs.get(tab.id) === tab;
+    for (const other of tabs.values()) {
+      if (other === tab) continue;
+      if (existing && other.windowId === tab.windowId && other.index > tab.index) other.index--;
+      if (other.windowId === windowId && other.index >= index) other.index++;
+    }
+    Object.assign(tab, { windowId, index });
+    tabs.set(tab.id, tab);
+  };
+  const addTab = (tab) => insertTab({ ...tab }, tab.windowId, tab.index ?? tabsInWindow(tab.windowId).length);
+  activeTabs.forEach(addTab);
   const storage = { ...session };
   const synced = { urlRules: rules };
   const local = { knownGroups: known };
@@ -47,7 +60,7 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
       remove: async (key) => { delete storage[key]; },
     } },
     tabs: {
-      onActivated: event(), onCreated: event((tab) => tabs.set(tab.id, { ...tab })),
+      onActivated: event(), onCreated: event(addTab),
       onUpdated: event((id, changes) => {
         const tab = tabs.get(id);
         if (changes.url !== undefined) delete tab.pendingUrl;
@@ -56,7 +69,7 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
       onRemoved: event((id) => tabs.delete(id)),
       query: async (filter) => {
         const matches = (tab) => Object.entries(filter).every(([key, value]) => tab[key] === value);
-        const live = [...tabs.values()].filter(matches);
+        const live = [...tabs.values()].filter(matches).sort((a, b) => a.index - b.index);
         if (!filter.active) return live;
         // Tests that track activation through tabs.update use live tab state.
         return live.length ? live : activeTabs;
@@ -86,10 +99,13 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
         if (!tab) throw new Error('Tab removed');
         return tab;
       },
-      move: async (id, { windowId, index }) => {
+      move: async (id, { windowId = tabs.get(id).windowId, index }) => {
         edit();
         const tab = tabs.get(id);
-        Object.assign(tab, { windowId, index, groupId: -1, active: false });
+        const crossWindow = windowId !== tab.windowId;
+        if (index === -1) index = tabsInWindow(windowId).filter((other) => other !== tab).length;
+        insertTab(tab, windowId, index);
+        if (crossWindow) Object.assign(tab, { groupId: -1, active: false });
         return { ...tab };
       },
       group: async (args) => {
@@ -100,7 +116,15 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
           groups.set(groupId, { id: groupId, windowId: args.createProperties.windowId, collapsed: false });
           void chrome.tabGroups.onCreated.emit({ ...groups.get(groupId) });
         }
-        tabs.get(args.tabIds).groupId = groupId;
+        const tab = tabs.get(args.tabIds);
+        const members = tabsInWindow(tab.windowId).filter((other) => other.groupId === groupId);
+        if (members.length && tab.groupId !== groupId) {
+          // Chromium adds from the left at the start and from the right at the end.
+          const first = Math.min(...members.map((other) => other.index));
+          const last = Math.max(...members.map((other) => other.index));
+          insertTab(tab, tab.windowId, tab.index < first ? first - 1 : last + 1);
+        }
+        tab.groupId = groupId;
         void chrome.tabs.onUpdated.emit(args.tabIds, { groupId });
         return groupId;
       },
@@ -651,12 +675,43 @@ test('URL rules override the expanded group and reuse a same-window named group'
   assert.equal(app.groups.get(3).collapsed, true);
 });
 
-test('background tabs do not expand a collapsed destination', async () => {
-  const app = setup([group(1), named(2, 'Project')], [], { rules: [rule()] });
-  await app.chrome.tabs.onCreated.emit(newTab('https://example.com/project/42', { active: false }));
+test('a background link from the left expands its destination and joins at the right edge', async () => {
+  const app = setup([group(1), named(2, 'Project'), group(3, 1, true)], [
+    newTab('https://example.com/calendar', { id: 9, groupId: 1, active: true }),
+    newTab('https://example.com/project/1', { id: 20, groupId: 2 }),
+    newTab('https://example.com/project/2', { id: 21, groupId: 2 }),
+    newTab('https://example.com/other', { id: 30, groupId: 3 }),
+  ], { rules: [rule()] });
+  await app.chrome.tabs.onCreated.emit(newTab('https://example.com/project/42', {
+    groupId: 1, openerTabId: 9, index: 1, active: false,
+  }));
   await drain(app);
-  assert.equal(app.tabs.get(10).groupId, 2);
-  assert.deepEqual(app.expanded(1), [1]);
+  const strip = await app.chrome.tabs.query({ windowId: 1 });
+  assert.deepEqual(strip.map((tab) => tab.id), [9, 20, 21, 10, 30]);
+  assert.deepEqual(strip.map((tab) => tab.groupId), [1, 2, 2, 2, 3]);
+  assert.equal(app.tabs.get(10).active, false);
+  assert.deepEqual(app.expanded(1), [2]);
+  assert.deepEqual(app.errors, []);
+});
+
+test('appending a routed tab retries a locked tab edit after joining the group', async () => {
+  const app = setup([named(2, 'Project')], [
+    newTab('https://example.com/project/1', { id: 20, groupId: 2 }),
+  ], { rules: [rule()] });
+  const move = app.chrome.tabs.move;
+  let attempts = 0;
+  app.chrome.tabs.move = async (...args) => {
+    if (attempts++ === 0) throw new Error('Tabs cannot be edited right now');
+    return move(...args);
+  };
+  await app.chrome.tabs.onCreated.emit(newTab('https://example.com/project/42', { index: 0 }));
+  await drain(app);
+  const members = await app.chrome.tabs.query({ windowId: 1, groupId: 2 });
+  assert.deepEqual(members.map((tab) => tab.id), [20, 10]);
+  assert.deepEqual(app.joined, [{ groupId: 2, tabIds: 10 }]);
+  assert.equal(attempts, 2);
+  assert.deepEqual(app.expanded(1), [2]);
+  assert.deepEqual(app.errors, []);
 });
 
 test('missing groups are created and named in the tab window', async () => {
@@ -670,7 +725,7 @@ test('missing groups are created and named in the tab window', async () => {
   assert.deepEqual(app.errors, []);
 });
 
-test('new background groups are collapsed and creation naming tolerates edit locks', async () => {
+test('new background groups expand and creation naming tolerates edit locks', async () => {
   const app = setup([group(1)], [], { rules: [rule()] });
   const update = app.chrome.tabGroups.update;
   let calls = 0;
@@ -682,7 +737,7 @@ test('new background groups are collapsed and creation naming tolerates edit loc
   await drain(app);
   assert.equal(app.joined.length, 1);
   assert.equal(app.groups.get(2).title, 'Project');
-  assert.deepEqual(app.expanded(1), [1]);
+  assert.deepEqual(app.expanded(1), [2]);
   assert.deepEqual(app.errors, []);
 });
 
@@ -856,11 +911,12 @@ test('an external link for a closed saved group uses the expanded group until th
   await drain(app);
   assert.deepEqual(app.joined, [{ groupId: 1, tabIds: 10 }]);
 
+  app.tabs.set(20, newTab('https://example.com/project/older', { id: 20, groupId: 5, index: 1 }));
   await openSavedGroup(app, 5, 'Project');
   await drain(app);
-  assert.equal(app.tabs.get(10).groupId, 5);
-  assert.deepEqual(app.expanded(1), [1]);
-  assert.equal(app.groups.get(5).collapsed, true);
+  const members = await app.chrome.tabs.query({ windowId: 1, groupId: 5 });
+  assert.deepEqual(members.map((tab) => tab.id), [20, 10]);
+  assert.deepEqual(app.expanded(1), [5]);
 });
 
 test('a group the extension created is reused as a saved group after it closes', async () => {
@@ -876,7 +932,7 @@ test('a group the extension created is reused as a saved group after it closes',
   await app.chrome.tabs.onRemoved.emit(10);
   await app.chrome.tabs.onCreated.emit(newTab('https://example.com/project/2', { id: 11 }));
   await drain(app);
-  assert.equal(app.tabs.get(11).groupId, 1);
+  assert.equal(app.tabs.get(11).groupId, -1);
   assert.deepEqual([...app.groups.keys()], [1]);
 });
 
@@ -939,6 +995,22 @@ test('a background tab moves to the other window quietly and leaves its own wind
   assert.deepEqual(app.windowChanges, []);
   assert.deepEqual(app.removedWindows, []);
   assert.equal(app.groups.get(2).collapsed, true);
+  assert.deepEqual(app.errors, []);
+});
+
+test('moving a background tab to a collapsed group in another window expands it', async () => {
+  const app = setup([group(1), named(2, 'Project')], [
+    newTab('https://example.com/project/1', { id: 20, groupId: 2 }),
+    newTab('https://example.com/other', { id: 30, groupId: 1, active: true }),
+  ], { rules: [rule()] });
+  await app.chrome.tabs.onCreated.emit(newTab('https://example.com/project/42', { windowId: 2, active: false }));
+  await drain(app);
+  const strip = await app.chrome.tabs.query({ windowId: 1 });
+  assert.deepEqual(strip.map((tab) => tab.id), [20, 10, 30]);
+  assert.deepEqual(strip.map((tab) => tab.groupId), [2, 2, 1]);
+  assert.deepEqual(app.expanded(1), [2]);
+  assert.deepEqual(app.windowChanges, []);
+  assert.equal(app.tabs.get(10).active, false);
   assert.deepEqual(app.errors, []);
 });
 
