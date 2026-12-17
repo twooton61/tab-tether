@@ -23,3 +23,4 @@ button:disabled { opacity: .45; cursor: default; }
 section { border-top: 1px solid light-dark(#ccd1db, #49505e); margin-top: 24px; }
 .note { font-size: 14px; color: light-dark(#515b6c, #b4bece); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#log { max-height: 360px; overflow: auto; padding: 12px; margin: 12px 0 20px; border: 1px solid light-dark(#ccd1db, #49505e); border-radius: 8px; background: light-dark(white, #24272e); font: 12px/1.6 ui-monospace, monospace; white-space: pre; }

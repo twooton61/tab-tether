@@ -41,6 +41,17 @@
       <input id="test-url" type="url" placeholder="https://github.com/ThinkOodle/smart-path-rails/issues">
       <p id="test-result" role="status" aria-live="polite"></p>
     </section>
+    <section aria-labelledby="log-heading">
+      <h2 id="log-heading">Activity log</h2>
+      <p class="note">The latest 300 tab, window, and group events on this device, newest first.
+        It shows where new tabs came from and why Tab Tether placed them where it did.
+        The log stays on this device and includes the URLs of the tabs it lists.</p>
+      <div class="toolbar">
+        <button type="button" id="log-copy">Copy log</button>
+        <button type="button" id="log-clear">Clear log</button>
+      </div>
+      <pre id="log" tabindex="0">Loading…</pre>
+    </section>
     <p class="note">Missing groups are created in the same window. Rules apply to new tabs and when
       an existing tab navigates to a different URL. Unmatched URLs keep their current group.
       Pinned tabs stay put. Restored tabs keep their saved group during their initial load.

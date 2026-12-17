@@ -108,3 +108,43 @@ window.addEventListener('beforeunload', (event) => {
     message(`Could not load rules: ${error.message}. Reload this page to try again.`, true);
   }
 })();
+
+// Activity log written by the background worker.
+const logView = document.querySelector('#log');
+const pad = (value) => String(value).padStart(2, '0');
+function formatTime(at) {
+  const date = new Date(at);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} `
+    + `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+function formatEntry({ at, event, ...details }) {
+  const fields = Object.entries(details)
+    .filter(([, value]) => value !== undefined)
+    .map(([name, value]) => `${name}=${typeof value === 'string' ? JSON.stringify(value) : value}`);
+  return [formatTime(at), event, ...fields].join('  ');
+}
+async function showLog() {
+  try {
+    const { activityLog = [] } = await chrome.storage.local.get('activityLog');
+    logView.textContent = activityLog.length
+      ? activityLog.toReversed().map(formatEntry).join('\n') : 'No events yet.';
+  } catch (error) {
+    logView.textContent = `Could not load the log: ${error.message}`;
+  }
+}
+document.querySelector('#log-copy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(logView.textContent);
+    message('Log copied.');
+  } catch (error) {
+    message(`Could not copy the log: ${error.message}`, true);
+  }
+});
+document.querySelector('#log-clear').addEventListener('click', async () => {
+  await chrome.storage.local.remove('activityLog');
+  message('Log cleared.');
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.activityLog) showLog();
+});
+showLog();

@@ -10,6 +10,7 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
   const tabs = new Map(activeTabs.map((tab) => [tab.id, { ...tab }]));
   const storage = { ...session };
   const synced = { urlRules: rules };
+  const local = {};
   const joined = [];
   const errors = [];
   const settling = [];
@@ -33,6 +34,9 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
     storage: { sync: {
       get: async (key) => ({ [key]: synced[key] }),
       set: async (entries) => Object.assign(synced, entries),
+    }, local: {
+      get: async (key) => ({ [key]: local[key] }),
+      set: async (entries) => Object.assign(local, entries),
     }, session: {
       get: async (key) => ({ [key]: storage[key] }),
       set: async (entries) => Object.assign(storage, entries),
@@ -93,7 +97,7 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
     },
     tabGroups: {
       TAB_GROUP_ID_NONE: -1,
-      onUpdated: event(), onCreated: event(), onMoved: event(),
+      onUpdated: event(), onCreated: event(), onMoved: event(), onRemoved: event(),
       get: async (id) => {
         if (!groups.has(id)) throw new Error('Group removed');
         return { ...groups.get(id) };
@@ -114,7 +118,11 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
     runtime: {
       onInstalled: event(), onStartup: event(), openOptionsPage: async () => {},
     },
-    windows: { onRemoved: event() },
+    windows: {
+      onCreated: event(), onRemoved: event(),
+
+    },
+
   };
   const context = vm.createContext({
     chrome, URL, Date: { now: () => clock.now },
@@ -130,7 +138,7 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
   });
   vm.runInContext(source, context);
   return {
-    chrome, groups, tabs, joined, errors, settling, synced, clock,
+    chrome, groups, tabs, joined, errors, settling, synced, local, clock,
     expanded: (windowId) => [...groups.values()]
       .filter((group) => group.windowId === windowId && !group.collapsed).map((group) => group.id),
   };
@@ -783,6 +791,16 @@ test('grouped settings route each active line and ignore commented lines', async
     await app.chrome.tabs.onCreated.emit(newTab(url, { id }));
     assert.equal(app.tabs.get(id).groupId, expected);
   }
+});
+
+test('the activity log keeps the most recent 300 entries', async () => {
+  const app = setup([group(1)]);
+  app.local.activityLog = Array.from({ length: 300 }, (_, index) => ({ at: index, event: 'old' }));
+  app.clock.now = 1000;
+  await app.chrome.windows.onCreated.emit({ id: 7, type: 'normal' });
+  assert.equal(app.local.activityLog.length, 300);
+  assert.equal(app.local.activityLog[0].at, 1);
+  assert.deepEqual({ ...app.local.activityLog.at(-1) }, { at: 1000, event: 'window-created', windowId: 7, type: 'normal' });
 });
 
 // Group 1 (expanded) holds tabs 10 and 11. Group 2 (collapsed) holds tab 20.

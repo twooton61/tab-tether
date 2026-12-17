@@ -120,6 +120,15 @@ Options page and leave your edits available to correct or retry.
 
 Disable the extension to return to the browser's usual behavior.
 
+## Activity log
+
+The Options page lists the latest 300 events on this device, newest first: tabs
+and windows the browser opened, groups that were created or removed,
+and where the extension placed each routed tab and why. Use it to trace a tab
+that ended up somewhere unexpected. **Copy log** copies the list, and
+**Clear log** empties it. The log stays in local storage and includes the URLs
+of the tabs it lists.
+
 ## How it works
 
 The extension uses Manifest V3 and a background service worker:
@@ -130,6 +139,7 @@ The extension uses Manifest V3 and a background service worker:
   while the service worker sleeps. This helps choose a group if several are
   briefly expanded at once. It also remembers each tab's last URL to distinguish
   later navigation from initial restore notifications.
+- `chrome.storage.local` keeps the activity log.
 - `rules.js` shares URL-pattern validation and matching with the Options page.
 - `options.html`, `options.css`, and `options.js` provide the rule editor.
 - `manifest.json` declares the service worker, permissions, and extension icons.
@@ -142,7 +152,8 @@ The extension requests three permissions:
 - `tabs` lets it query tabs and add new tabs to a group.
 - `tabGroups` lets it find expanded groups and collapse the others.
 - `storage` lets it remember tab IDs and last URLs for the current browser session and save
-  URL rules in browser sync storage. Rules may be synced by your browser.
+  URL rules in browser sync storage. Rules may be synced by your browser. The activity log,
+  including the URLs it lists, stays in local storage on this device.
 
 It has no content scripts, analytics, or network requests. It does not read page
 contents or send browsing data anywhere.

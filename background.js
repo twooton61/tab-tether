@@ -33,6 +33,20 @@ const serially = (task) => (queue = queue
   .then(() => retryTabEdits(task))
   .catch((error) => console.error('tab-tether:', error)));
 
+// A short activity log in local storage, so surprising tab placement can be
+// traced afterward. The Options page shows it. Logging never blocks or fails
+// the work it describes.
+const LOG_LIMIT = 300;
+let logQueue = Promise.resolve();
+function log(event, details = {}) {
+  const entry = { at: Date.now(), event, ...details };
+  logQueue = logQueue.then(async () => {
+    const { activityLog = [] } = await chrome.storage.local.get('activityLog');
+    await chrome.storage.local.set({ activityLog: [...activityLog, entry].slice(-LOG_LIMIT) });
+  }).catch(() => {});
+  return logQueue;
+}
+
 const key = (windowId) => `window:${windowId}`;
 const routeKey = (tabId) => `route:${tabId}`;
 const navigationKey = (tabId) => `navigation:${tabId}`;
@@ -138,8 +152,12 @@ async function seed() {
 chrome.runtime.onInstalled.addListener(() => serially(seed));
 chrome.runtime.onStartup.addListener(() => serially(seed));
 
+// The browser, not this extension, decides when an outside link gets a new
+// window. Log it so the activity log shows where such tabs came from.
+chrome.windows.onCreated.addListener((window) => log('window-created', { windowId: window.id, type: window.type }));
 chrome.windows.onRemoved.addListener((windowId) =>
   serially(() => {
+    void log('window-removed', { windowId });
     latestExpansion.delete(windowId);
     recentCloses.delete(windowId);
     return chrome.storage.session.remove(key(windowId));
@@ -232,6 +250,13 @@ chrome.tabs.onRemoved.addListener((tabId, { windowId, isWindowClosing } = {}) =>
   });
 });
 
+chrome.tabGroups.onCreated.addListener((group) =>
+  log('group-created', { groupId: group.id, windowId: group.windowId, title: group.title }),
+);
+chrome.tabGroups.onRemoved.addListener((group) =>
+  log('group-removed', { groupId: group.id, windowId: group.windowId, title: group.title }),
+);
+
 async function placeTab(tab, isCurrent, expectedGroupId, fallback = true) {
   const version = placementVersions.get(tab.id);
   const url = destination(tab);
@@ -251,14 +276,17 @@ async function placeTab(tab, isCurrent, expectedGroupId, fallback = true) {
     await chrome.storage.session.set({ [routeKey(tab.id)]: { groupId: group?.id ?? expectedGroupId } });
   }
   if (!group && !rule) return;
+  const details = { tabId: tab.id, windowId: tab.windowId, groupName: rule?.groupName ?? group.title, url };
   let groupId = group?.id;
   if (groupId === undefined) {
     groupId = await chrome.tabs.group({ tabIds: tab.id, createProperties: { windowId: tab.windowId } });
     // Once creation succeeds, retry naming separately to avoid creating an
     // extra group if the tab strip temporarily locks between these edits.
     await retryTabEdits(() => chrome.tabGroups.update(groupId, { title: rule.groupName, collapsed: !latest.active }));
+    void log('created-group', { ...details, groupId });
   } else if (latest.groupId !== groupId) {
     await chrome.tabs.group({ groupId, tabIds: tab.id });
+    void log(rule ? 'joined-rule-group' : 'joined-expanded-group', { ...details, groupId });
   }
   if (rule && latest.active) {
     await retryTabEdits(() => chrome.tabGroups.update(groupId, { collapsed: false }));
@@ -267,6 +295,9 @@ async function placeTab(tab, isCurrent, expectedGroupId, fallback = true) {
 
 chrome.tabs.onCreated.addListener(async (tab) => {
   const url = destination(tab);
+  void log('tab-created', {
+    tabId: tab.id, windowId: tab.windowId, groupId: tab.groupId, openerTabId: tab.openerTabId, url,
+  });
   const recorded = serially(() => chrome.storage.session.set({ [navigationKey(tab.id)]: {
     url,
     ignoreFirstUrl: tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE && isWaitingUrl(url),
