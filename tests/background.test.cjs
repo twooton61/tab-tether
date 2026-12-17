@@ -13,6 +13,7 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
   const joined = [];
   const errors = [];
   const settling = [];
+  const clock = { now: 0 };
   const edit = () => {
     if (editFailures-- > 0) {
       throw new Error('Tabs cannot be edited right now (user may be dragging a tab).');
@@ -45,7 +46,33 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
         Object.assign(tab, changes);
       }),
       onRemoved: event((id) => tabs.delete(id)),
-      query: async () => activeTabs,
+      query: async (filter) => {
+        const matches = (tab) => Object.entries(filter).every(([key, value]) => tab[key] === value);
+        const live = [...tabs.values()].filter(matches);
+        if (!filter.active) return live;
+        // Tests that track activation through tabs.update use live tab state.
+        return live.length ? live : activeTabs;
+      },
+      update: async (id, changes) => {
+        edit();
+        const tab = tabs.get(id);
+        if (changes.active) {
+          for (const other of tabs.values()) {
+            if (other.windowId === tab.windowId) other.active = false;
+          }
+        }
+        Object.assign(tab, changes);
+        if (changes.active) {
+          // The browser expands a collapsed group when one of its tabs becomes active.
+          const owner = groups.get(tab.groupId);
+          if (owner?.collapsed) {
+            owner.collapsed = false;
+            void chrome.tabGroups.onUpdated.emit({ ...owner });
+          }
+          void chrome.tabs.onActivated.emit({ tabId: id, windowId: tab.windowId });
+        }
+        return { ...tab };
+      },
       get: async (id) => {
         const tab = tabs.get(id);
         if (!tab) throw new Error('Tab removed');
@@ -84,11 +111,13 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
       },
     },
     action: { onClicked: event() },
-    runtime: { onInstalled: event(), onStartup: event(), openOptionsPage: async () => {} },
+    runtime: {
+      onInstalled: event(), onStartup: event(), openOptionsPage: async () => {},
+    },
     windows: { onRemoved: event() },
   };
   const context = vm.createContext({
-    chrome, URL,
+    chrome, URL, Date: { now: () => clock.now },
     importScripts: () => vm.runInContext(fs.readFileSync(require.resolve('../rules.js'), 'utf8'), context),
     setTimeout: (callback, delay) => {
       if (holdSettling && delay === 500) {
@@ -101,7 +130,7 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
   });
   vm.runInContext(source, context);
   return {
-    chrome, groups, tabs, joined, errors, settling, synced,
+    chrome, groups, tabs, joined, errors, settling, synced, clock,
     expanded: (windowId) => [...groups.values()]
       .filter((group) => group.windowId === windowId && !group.collapsed).map((group) => group.id),
   };
@@ -753,5 +782,90 @@ test('grouped settings route each active line and ignore commented lines', async
   for (const [id, url, expected] of [[10, 'https://paused.com/', 1], [11, 'https://example.com/', 2], [12, 'https://second.com/', 2]]) {
     await app.chrome.tabs.onCreated.emit(newTab(url, { id }));
     assert.equal(app.tabs.get(id).groupId, expected);
+  }
+});
+
+// Group 1 (expanded) holds tabs 10 and 11. Group 2 (collapsed) holds tab 20.
+const closingSetup = () => {
+  const app = setup([group(1), group(2, 1, true)]);
+  for (const tab of [
+    { id: 10, windowId: 1, groupId: 1, index: 0 },
+    { id: 11, windowId: 1, groupId: 1, index: 1 },
+    { id: 20, windowId: 1, groupId: 2, index: 2 },
+  ]) app.tabs.set(tab.id, tab);
+  return app;
+};
+const activeTab = (app) => [...app.tabs.values()].find((tab) => tab.active)?.id;
+
+// What the browser does when another group takes over after a close.
+async function browserSwitchesTo(app, tabId, groupFirst) {
+  for (const tab of app.tabs.values()) tab.active = tab.id === tabId;
+  const owner = app.groups.get(app.tabs.get(tabId).groupId);
+  const expand = () => {
+    owner.collapsed = false;
+    return app.chrome.tabGroups.onUpdated.emit({ ...owner });
+  };
+  const activate = () => app.chrome.tabs.onActivated.emit({ tabId, windowId: 1 });
+  if (groupFirst) {
+    await expand();
+    await activate();
+  } else {
+    await activate();
+    await expand();
+  }
+}
+
+test('closing the active tab keeps its group expanded when another group opens', async () => {
+  for (const groupFirst of [false, true]) {
+    const app = closingSetup();
+    app.tabs.get(11).active = true;
+    await app.chrome.tabs.onActivated.emit({ tabId: 11, windowId: 1 });
+    await app.chrome.tabs.onRemoved.emit(11, { windowId: 1, isWindowClosing: false });
+    await browserSwitchesTo(app, 20, groupFirst);
+    await new Promise(setImmediate);
+    await app.chrome.tabs.onActivated.emit({ tabId: activeTab(app), windowId: 1 });
+    assert.equal(activeTab(app), 10);
+    assert.deepEqual(app.expanded(1), [1]);
+    assert.deepEqual(app.errors, []);
+  }
+});
+
+test('closing the last tab in a group lets the browser open another group', async () => {
+  const app = closingSetup();
+  app.tabs.get(10).groupId = 3;
+  app.groups.set(3, group(3, 1, true));
+  app.tabs.get(11).active = true;
+  await app.chrome.tabs.onActivated.emit({ tabId: 11, windowId: 1 });
+  await app.chrome.tabs.onRemoved.emit(11, { windowId: 1, isWindowClosing: false });
+  app.groups.delete(1);
+  await browserSwitchesTo(app, 20, false);
+  assert.equal(activeTab(app), 20);
+  assert.deepEqual(app.expanded(1), [2]);
+});
+
+test('expanding another group after the close guard ends still works', async () => {
+  const app = closingSetup();
+  app.tabs.get(11).active = true;
+  await app.chrome.tabs.onActivated.emit({ tabId: 11, windowId: 1 });
+  await app.chrome.tabs.onRemoved.emit(11, { windowId: 1, isWindowClosing: false });
+  app.tabs.get(10).active = true;
+  await app.chrome.tabs.onActivated.emit({ tabId: 10, windowId: 1 });
+  app.clock.now += 1001;
+  app.groups.get(2).collapsed = false;
+  await app.chrome.tabGroups.onUpdated.emit(group(2));
+  assert.deepEqual(app.expanded(1), [2]);
+});
+
+test('closing a background or ungrouped tab does not hold the group open', async () => {
+  for (const closed of [{ id: 20 }, { id: 30, groupId: -1 }]) {
+    const app = closingSetup();
+    app.tabs.set(30, { id: 30, windowId: 1, groupId: -1, index: 3 });
+    const activeId = closed.groupId === -1 ? 30 : 10;
+    app.tabs.get(activeId).active = true;
+    await app.chrome.tabs.onActivated.emit({ tabId: activeId, windowId: 1 });
+    await app.chrome.tabs.onRemoved.emit(closed.id, { windowId: 1, isWindowClosing: false });
+    app.groups.get(2).collapsed = false;
+    await app.chrome.tabGroups.onUpdated.emit(group(2));
+    assert.deepEqual(app.expanded(1), [2]);
   }
 });

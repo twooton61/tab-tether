@@ -44,6 +44,11 @@ Once a pending tab is assigned to a group, the extension leaves its placement
 alone, including while retrying a temporarily blocked tab edit. Reopening a
 saved group keeps it separate from the group you were using.
 
+Closing a tab keeps you in its group while that group still has tabs. If
+another group opens within a second of the close, the extension switches to the
+nearest tab left in your group and collapses the other group again. Closing the
+last tab in a group lets the browser pick the next tab as usual.
+
 On install, extension reload, or browser startup, the extension collapses extra
 expanded groups. It keeps the active tab's group expanded when possible; otherwise
 it keeps the first expanded group it finds in that window.

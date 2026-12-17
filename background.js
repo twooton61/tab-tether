@@ -55,11 +55,38 @@ async function collapseOtherGroups(group, isCurrent = () => true) {
 
 function onGroupExpanded(group) {
   if (group.collapsed) return;
+  const at = Date.now();
   const request = {};
   latestExpansion.set(group.windowId, request);
-  return serially(() =>
-    collapseOtherGroups(group, () => latestExpansion.get(group.windowId) === request),
-  );
+  return serially(async () => {
+    if (await keepClosedTabGroup(group.windowId, at, group.id)) return;
+    await collapseOtherGroups(group, () => latestExpansion.get(group.windowId) === request);
+  });
+}
+
+// Closing the active tab must not switch groups while its group still has
+// tabs. If another group opens right after the close, go back to the nearest
+// tab in the closed tab's group and collapse the other group again.
+const CLOSE_GUARD_MS = 1000;
+const recentCloses = new Map();
+
+async function keepClosedTabGroup(windowId, at, groupId) {
+  const closed = recentCloses.get(windowId);
+  if (!closed || at - closed.at > CLOSE_GUARD_MS) return false;
+  if (groupId === chrome.tabGroups.TAB_GROUP_ID_NONE || groupId === closed.groupId) return false;
+  const remaining = await chrome.tabs.query({ windowId, groupId: closed.groupId });
+  if (!remaining.length) {
+    recentCloses.delete(windowId);
+    return false;
+  }
+  const [active] = await chrome.tabs.query({ active: true, windowId });
+  if (active?.groupId !== closed.groupId) {
+    const nearest = remaining.find((tab) => tab.index >= closed.index) ?? remaining[remaining.length - 1];
+    await chrome.tabs.update(nearest.id, { active: true });
+  }
+  await chrome.tabGroups.update(closed.groupId, { collapsed: false });
+  await collapseOtherGroups({ id: closed.groupId });
+  return true;
 }
 
 chrome.tabGroups.onUpdated.addListener(onGroupExpanded);
@@ -72,15 +99,25 @@ async function readEntry(windowId) {
   return stored[key(windowId)] ?? {};
 }
 
-chrome.tabs.onActivated.addListener(({ tabId, windowId }) =>
-  serially(async () => {
-    const entry = await readEntry(windowId);
-    if (entry.current === tabId) return;
-    await chrome.storage.session.set({
-      [key(windowId)]: { previous: entry.current, current: tabId },
-    });
-  }),
-);
+// Also remember the active tab's group and position, so closing it can keep
+// that group open.
+async function rememberActive(tab, entry) {
+  await chrome.storage.session.set({ [key(tab.windowId)]: {
+    previous: entry.current === tab.id ? entry.previous : entry.current,
+    current: tab.id,
+    groupId: tab.groupId,
+    index: tab.index,
+  } });
+}
+
+chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+  const at = Date.now();
+  return serially(async () => {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (tab && await keepClosedTabGroup(windowId, at, tab.groupId)) return;
+    await rememberActive(tab ?? { id: tabId, windowId }, await readEntry(windowId));
+  });
+});
 
 // Seed the record with each window's active tab, so the first external link
 // after install or browser start has a source tab.
@@ -104,6 +141,7 @@ chrome.runtime.onStartup.addListener(() => serially(seed));
 chrome.windows.onRemoved.addListener((windowId) =>
   serially(() => {
     latestExpansion.delete(windowId);
+    recentCloses.delete(windowId);
     return chrome.storage.session.remove(key(windowId));
   }),
 );
@@ -147,6 +185,11 @@ chrome.tabs.onUpdated.addListener((tabId, changes) => {
     if (manuallyPlaced) {
       await chrome.storage.session.remove(routeKey(tabId));
     }
+    if (changes.groupId !== undefined) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      const active = tab && await readEntry(tab.windowId);
+      if (active?.current === tabId) await rememberActive(tab, active);
+    }
     if (changes.url === undefined) {
       // A restored or manually placed blank tab keeps its initial destination.
       if (((assignedDuringPlacement && !entry) || manuallyPlaced) && isWaitingUrl(previous?.url)) {
@@ -173,12 +216,19 @@ chrome.tabs.onUpdated.addListener((tabId, changes) => {
   });
   if (changes.url) return update;
 });
-chrome.tabs.onRemoved.addListener((tabId) => {
+chrome.tabs.onRemoved.addListener((tabId, { windowId, isWindowClosing } = {}) => {
+  const at = Date.now();
   pendingTabs.delete(tabId);
   placementVersions.delete(tabId);
   return serially(async () => {
     await chrome.storage.session.remove(routeKey(tabId));
     await chrome.storage.session.remove(navigationKey(tabId));
+    if (isWindowClosing || windowId === undefined) return;
+    const entry = await readEntry(windowId);
+    if (entry.current === tabId && entry.groupId !== undefined
+      && entry.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE) {
+      recentCloses.set(windowId, { groupId: entry.groupId, index: entry.index, at });
+    }
   });
 });
 
