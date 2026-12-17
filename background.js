@@ -257,15 +257,43 @@ chrome.tabGroups.onRemoved.addListener((group) =>
   log('group-removed', { groupId: group.id, windowId: group.windowId, title: group.title }),
 );
 
+// Move a tab into a group that is open in another window, and follow it there
+// when it is the active tab. Close the window it leaves if nothing is left.
+async function moveToGroupElsewhere(tab, target) {
+  const { id, windowId, active } = tab;
+  const moved = await chrome.tabs.move(id, { windowId: target.windowId, index: -1 });
+  const joined = await retryTabEdits(async () => {
+    const current = await chrome.tabs.get(id).catch(() => null);
+    if (current?.windowId !== target.windowId || current.pinned || current.groupId !== moved.groupId) return false;
+    await chrome.tabs.group({ groupId: target.id, tabIds: id });
+    return true;
+  });
+  if (joined) {
+    if (active) {
+      await chrome.windows.update(target.windowId, { focused: true });
+      await retryTabEdits(() => chrome.tabs.update(id, { active: true }));
+      await retryTabEdits(() => chrome.tabGroups.update(target.id, { collapsed: false }));
+    }
+  }
+  if (!(await chrome.tabs.query({ windowId })).length) {
+    // Browsers usually close an emptied window themselves.
+    await chrome.windows.remove(windowId).catch(() => {});
+  }
+  return joined;
+}
+
 async function placeTab(tab, isCurrent, expectedGroupId, fallback = true) {
   const version = placementVersions.get(tab.id);
   const url = destination(tab);
   const { urlRules = [] } = await chrome.storage.sync.get('urlRules');
   const rule = UrlRules.firstMatch(urlRules, url);
-  const groups = rule ? await chrome.tabGroups.query({ windowId: tab.windowId }) : [];
-  const group = rule
-    ? groups.find((candidate) => candidate.title === rule.groupName)
-    : fallback ? await pickGroup(tab) : null;
+  const groups = rule ? await chrome.tabGroups.query({}) : [];
+  let group = groups.find((candidate) => candidate.windowId === tab.windowId && candidate.title === rule.groupName);
+  // Do not duplicate a group that is open in another window either. Browsers
+  // save each new group, so a duplicate also adds another saved group.
+  const named = rule && !group ? groups.filter((candidate) => candidate.title === rule.groupName) : [];
+  const elsewhere = named.find((candidate) => !candidate.collapsed) ?? named[0];
+  if (!rule) group = fallback ? await pickGroup(tab) : null;
   // Picking a destination uses async APIs; respect changes during it too.
   const latest = await chrome.tabs.get(tab.id).catch(() => null);
   if (!isCurrent() || !latest || latest.pinned || latest.groupId !== expectedGroupId || placementVersions.get(tab.id) !== version) return;
@@ -277,6 +305,15 @@ async function placeTab(tab, isCurrent, expectedGroupId, fallback = true) {
   }
   if (!group && !rule) return;
   const details = { tabId: tab.id, windowId: tab.windowId, groupName: rule?.groupName ?? group.title, url };
+  if (!group && elsewhere) {
+    const target = await chrome.tabGroups.get(elsewhere.id).catch(() => null);
+    if (target?.title === rule.groupName && target.windowId !== tab.windowId) {
+      if (await moveToGroupElsewhere(latest, target)) {
+        void log('moved-to-other-window', { ...details, groupId: target.id, toWindowId: target.windowId });
+      }
+      return;
+    }
+  }
   let groupId = group?.id;
   if (groupId === undefined) {
     groupId = await chrome.tabs.group({ tabIds: tab.id, createProperties: { windowId: tab.windowId } });

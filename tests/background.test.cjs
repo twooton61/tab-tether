@@ -15,6 +15,8 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
   const errors = [];
   const settling = [];
   const clock = { now: 0 };
+  const windowChanges = [];
+  const removedWindows = [];
   const edit = () => {
     if (editFailures-- > 0) {
       throw new Error('Tabs cannot be edited right now (user may be dragging a tab).');
@@ -82,6 +84,12 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
         if (!tab) throw new Error('Tab removed');
         return tab;
       },
+      move: async (id, { windowId, index }) => {
+        edit();
+        const tab = tabs.get(id);
+        Object.assign(tab, { windowId, index, groupId: -1, active: false });
+        return { ...tab };
+      },
       group: async (args) => {
         edit();
         joined.push(JSON.parse(JSON.stringify(args)));
@@ -120,7 +128,11 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
     },
     windows: {
       onCreated: event(), onRemoved: event(),
-
+      update: async (id, changes) => { windowChanges.push({ id, ...changes }); },
+      remove: async (id) => {
+        if ([...tabs.values()].some((tab) => tab.windowId === id)) throw new Error('Window has tabs');
+        removedWindows.push(id);
+      },
     },
 
   };
@@ -139,6 +151,7 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
   vm.runInContext(source, context);
   return {
     chrome, groups, tabs, joined, errors, settling, synced, local, clock,
+    windowChanges, removedWindows,
     expanded: (windowId) => [...groups.values()]
       .filter((group) => group.windowId === windowId && !group.collapsed).map((group) => group.id),
   };
@@ -636,8 +649,8 @@ test('background tabs do not expand a collapsed destination', async () => {
   assert.deepEqual(app.expanded(1), [1]);
 });
 
-test('missing groups are created and named in the tab window, even if a name exists elsewhere', async () => {
-  const app = setup([group(1), named(2, 'Project', 2)], [], { rules: [rule()] });
+test('missing groups are created and named in the tab window', async () => {
+  const app = setup([group(1), named(2, 'Other', 2)], [], { rules: [rule()] });
   await app.chrome.tabs.onCreated.emit(newTab('https://example.com/project', { active: true }));
   await drain(app);
   const created = app.groups.get(app.tabs.get(10).groupId);
@@ -791,6 +804,80 @@ test('grouped settings route each active line and ignore commented lines', async
     await app.chrome.tabs.onCreated.emit(newTab(url, { id }));
     assert.equal(app.tabs.get(id).groupId, expected);
   }
+});
+
+test('an outside link in a new window moves to the open group in another window', async () => {
+  // Brave opened issue links in a new window, which used to get a duplicate Miami group.
+  const app = setup([named(1, 'Miami', 1, false)], [], {
+    rules: [rule('https://github.com/ThinkOodle/miami-astro-website/*', 'Miami')],
+  });
+  await app.chrome.windows.onCreated.emit({ id: 4, type: 'normal' });
+  await app.chrome.tabs.onCreated.emit(newTab(
+    'https://github.com/ThinkOodle/miami-astro-website/issues/218', { windowId: 4, active: true },
+  ));
+  await app.chrome.tabs.onActivated.emit({ tabId: 10, windowId: 1 });
+  assert.equal(app.tabs.get(10).groupId, 1);
+  assert.equal(app.tabs.get(10).windowId, 1);
+  assert.equal(app.tabs.get(10).active, true);
+  assert.deepEqual([...app.groups.keys()], [1]);
+  assert.ok(app.joined.every((args) => !args.createProperties));
+  assert.deepEqual(app.windowChanges, [{ id: 1, focused: true }]);
+  assert.deepEqual(app.removedWindows, [4]);
+  assert.deepEqual(app.expanded(1), [1]);
+  const events = app.local.activityLog.map((entry) => entry.event);
+  assert.ok(events.includes('window-created'));
+  assert.ok(events.includes('tab-created'));
+  assert.deepEqual({ ...app.local.activityLog.find((entry) => entry.event === 'moved-to-other-window') }, {
+    at: 0, event: 'moved-to-other-window', tabId: 10, windowId: 4, groupName: 'Miami',
+    url: 'https://github.com/ThinkOodle/miami-astro-website/issues/218', groupId: 1, toWindowId: 1,
+  });
+  assert.deepEqual(app.errors, []);
+});
+
+test('a background tab moves to the other window quietly and leaves its own window open', async () => {
+  const other = newTab('https://other.com/', { id: 9, windowId: 2 });
+  const app = setup([group(1, 2), named(2, 'Project', 1, true), named(3, 'Project', 3, false)], [other], {
+    rules: [rule()],
+  });
+  await app.chrome.tabs.onCreated.emit(newTab('https://example.com/project/1', { windowId: 2 }));
+  await drain(app);
+  // An expanded group with the name is preferred over a collapsed one.
+  assert.equal(app.tabs.get(10).groupId, 3);
+  assert.equal(app.tabs.get(10).windowId, 3);
+  assert.deepEqual(app.windowChanges, []);
+  assert.deepEqual(app.removedWindows, []);
+  assert.equal(app.groups.get(2).collapsed, true);
+  assert.deepEqual(app.errors, []);
+});
+
+test('later navigation moves a tab to the rule group in another window', async () => {
+  const app = setup([named(1, 'SmartPath', 1, false), named(2, 'Miami', 2, false)], [], {
+    rules: [rule('https://*.basecamp.com/3091894/*/46017775/*', 'Miami')],
+  });
+  await app.chrome.tabs.onCreated.emit(newTab('https://3.basecamp.com/3091894/buckets/45782624/', { groupId: 1 }));
+  await drain(app);
+  await app.chrome.tabs.onUpdated.emit(10, { url: 'https://3.basecamp.com/3091894/buckets/46017775/messages/1' });
+  assert.equal(app.tabs.get(10).groupId, 2);
+  assert.equal(app.tabs.get(10).windowId, 2);
+  assert.deepEqual([...app.groups.keys()], [1, 2]);
+  assert.deepEqual(app.errors, []);
+});
+
+test('moving to another window retries a locked tab strip without creating a group', async () => {
+  const app = setup([named(1, 'Project', 1, false)], [], { rules: [rule()] });
+  const group = app.chrome.tabs.group;
+  let calls = 0;
+  app.chrome.tabs.group = async (...args) => {
+    if (calls++ === 0) throw new Error('Tabs cannot be edited right now');
+    return group(...args);
+  };
+  await app.chrome.tabs.onCreated.emit(newTab('https://example.com/project/1', { windowId: 4, active: true }));
+  await drain(app);
+  assert.equal(app.tabs.get(10).groupId, 1);
+  assert.equal(app.tabs.get(10).active, true);
+  assert.deepEqual(app.windowChanges, [{ id: 1, focused: true }]);
+  assert.deepEqual([...app.groups.keys()], [1]);
+  assert.deepEqual(app.errors, []);
 });
 
 test('the activity log keeps the most recent 300 entries', async () => {

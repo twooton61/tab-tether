@@ -96,9 +96,17 @@ and mean the same as `brave://*/*` and `chrome-extension://*/*`.
 
 A matching rule takes priority over the expanded group. Group names are
 case-sensitive. The extension reuses the first group with that name in the
-tab's window, or creates one there. A routed active tab expands its group;
+tab's window. If another window has that group open, the tab moves there
+instead, so the browser does not save a duplicate group. An expanded group with
+the name is preferred. An active tab brings that window to the front, and a
+window left with no tabs closes. The extension creates the group in the tab's
+window only when no window has it open. A routed active tab expands its group;
 a routed background tab leaves an existing group's expansion state alone,
 and newly created background groups are collapsed.
+
+Some outside links, such as links clicked in another app, open in a new browser
+window. The browser decides this, not the extension. With the rule above, such
+a link still lands in the group you already have open.
 
 Links opened in a new tab follow matching rules even when the browser gives
 them their opener's group first. Without a matching rule, they keep that group.
@@ -149,7 +157,8 @@ The extension uses Manifest V3 and a background service worker:
 
 The extension requests three permissions:
 
-- `tabs` lets it query tabs and add new tabs to a group.
+- `tabs` lets it query tabs, add new tabs to a group, and move a tab to the window
+  that has its group open.
 - `tabGroups` lets it find expanded groups and collapse the others.
 - `storage` lets it remember tab IDs and last URLs for the current browser session and save
   URL rules in browser sync storage. Rules may be synced by your browser. The activity log,
