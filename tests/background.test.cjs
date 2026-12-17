@@ -125,6 +125,7 @@ function setup(initialGroups, activeTabs = [], { editFailures = 0, holdSettling 
     action: { onClicked: event() },
     runtime: {
       onInstalled: event(), onStartup: event(), openOptionsPage: async () => {},
+      onMessage: event(),
     },
     windows: {
       onCreated: event(), onRemoved: event(),
@@ -973,4 +974,27 @@ test('closing a background or ungrouped tab does not hold the group open', async
     await app.chrome.tabGroups.onUpdated.emit(group(2));
     assert.deepEqual(app.expanded(1), [2]);
   }
+});
+
+test('the popup moves a tab into the group of a rule it just added', async () => {
+  for (const pinned of [false, true]) {
+    const url = 'https://example.com/project/42';
+    const app = setup([named(1, 'Other', 1, false), named(2, 'Project')], [newTab(url, { groupId: 1, active: true, pinned })]);
+    // The popup saves the rule, then asks the worker to place the tab.
+    app.synced.urlRules = [{ id: 'new', groupName: 'Project', patterns: 'https://example.com/project/*' }];
+    const responses = [];
+    const kept = await app.chrome.runtime.onMessage.emit({ type: 'route-tab', tabId: 10 }, {}, (reply) => responses.push(reply));
+    assert.deepEqual(kept, [true]);
+    await drain(app);
+    await drain(app);
+    assert.deepEqual(responses.map((reply) => reply.done), [true]);
+    assert.equal(app.tabs.get(10).groupId, pinned ? 1 : 2);
+    if (!pinned) assert.deepEqual(app.expanded(1), [2]);
+    assert.deepEqual(app.errors, []);
+  }
+});
+
+test('other runtime messages are ignored', async () => {
+  const app = setup([named(1, 'Other', 1, false)], [newTab('https://example.com/', { groupId: 1 })]);
+  assert.deepEqual(await app.chrome.runtime.onMessage.emit({ type: 'something-else' }, {}, () => {}), [undefined]);
 });

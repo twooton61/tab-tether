@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Add this tab to a group · Tab Tether</title>
+  <link rel="stylesheet" href="options.css">
+  <link rel="stylesheet" href="popup.css">
+  <script src="rules.js" defer></script>
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <form id="add" hidden>
+    <h1>Add this tab to a group</h1>
+    <p id="current" class="current"><span class="dot"></span><span id="current-text"></span></p>
+
+    <fieldset>
+      <legend>Match</legend>
+      <div id="presets" class="segments"></div>
+    </fieldset>
+
+    <label class="field">URL wildcard
+      <input id="pattern" type="text" spellcheck="false" autocomplete="off">
+    </label>
+    <p id="hint" class="hint"></p>
+
+    <fieldset>
+      <legend>Group</legend>
+      <div id="groups" class="groups"></div>
+      <label class="group new">
+        <input type="radio" name="group" value="" id="new-group">
+        <input id="new-name" type="text" placeholder="New group name" aria-label="New group name">
+      </label>
+    </fieldset>
+
+    <label class="check"><input id="move" type="checkbox" checked> <span id="move-label">Move this tab now</span></label>
+
+    <div class="footer">
+      <button id="save" type="submit" disabled>Add</button>
+      <button class="link" type="button" data-open-rules>All rules →</button>
+    </div>
+    <p id="status" role="status" aria-live="polite"></p>
+  </form>
+
+  <section id="done" hidden>
+    <h1 class="added"><span class="tick">✓</span> <span id="done-title">Added</span></h1>
+    <code id="done-pattern" class="pattern"></code>
+    <p id="done-text"></p>
+    <div class="footer">
+      <button id="close" type="button">Close</button>
+      <button class="link" type="button" data-open-rules>Edit rules →</button>
+    </div>
+  </section>
+
+  <section id="unsupported" hidden>
+    <h1>This page can't have a rule</h1>
+    <p>URL rules work on web pages, extension pages, and browser pages such as
+      <code>brave://extensions</code>. Open one of those and try again.</p>
+    <div class="footer">
+      <button class="link" type="button" data-open-rules>All rules →</button>
+    </div>
+  </section>
+</body>
+</html>

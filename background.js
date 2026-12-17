@@ -1,8 +1,17 @@
 importScripts('rules.js');
 
-chrome.action.onClicked.addListener(() =>
-  chrome.runtime.openOptionsPage().catch((error) => console.error('tab-tether:', error)),
-);
+// The icon's popup (popup.html) adds URL rules. After saving one, it asks
+// the worker to place the tab, so the move follows the same rules as routing.
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== 'route-tab') return;
+  serially(async () => {
+    const tab = await chrome.tabs.get(message.tabId).catch(() => null);
+    if (!tab || tab.pinned) return;
+    void log('route-requested', { tabId: tab.id, windowId: tab.windowId, url: destination(tab) });
+    await placeTab(tab, () => true, tab.groupId, false);
+  }).then(() => sendResponse({ done: true }));
+  return true;
+});
 
 // A new ungrouped tab joins the expanded (not collapsed) group in its window.
 // If several groups are expanded, it joins the group of the tab that was

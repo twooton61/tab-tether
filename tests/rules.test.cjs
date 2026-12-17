@@ -219,3 +219,48 @@ test('mixed legacy and grouped entries with the same name combine', () => {
     { id: 'b', groupName: ' SmartPath ', pattern: 'https://other.com/*', enabled: false },
   ]), [{ id: 'a', groupName: 'SmartPath', patterns: 'https://example.com/*\n# https://other.com/*' }]);
 });
+
+test('suggest offers page, section, and site wildcards for the tab URL', () => {
+  const { suggest } = globalThis.UrlRules;
+  const patterns = (url) => suggest(url).map(({ label, pattern }) => `${label}: ${pattern}`);
+  assert.deepEqual(patterns('https://github.com/ThinkOodle/cremer-astro-website/pull/48?tab=files#r1'), [
+    'This page: https://github.com/ThinkOodle/cremer-astro-website/pull/48',
+    'This repo: https://github.com/ThinkOodle/cremer-astro-website/*',
+    'Whole site: https://github.com/*',
+  ]);
+  assert.deepEqual(patterns('https://3.basecamp.com/3091894/buckets/47160935/card_tables/cards/1'), [
+    'This page: https://3.basecamp.com/3091894/buckets/47160935/card_tables/cards/1',
+    'This project: https://3.basecamp.com/3091894/buckets/47160935/*',
+    'Whole site: https://3.basecamp.com/*',
+  ]);
+  assert.deepEqual(patterns('https://app.contentstack.com/#!/stack/blt123/dashboard'), [
+    'This page: https://app.contentstack.com/#!/stack/blt123/dashboard',
+    'This stack: https://app.contentstack.com/#!/stack/blt123/*',
+    'Whole site: https://app.contentstack.com/*',
+  ]);
+  assert.deepEqual(patterns('http://localhost:4321/'), [
+    'This page: http://localhost:4321/',
+    'Whole site: http://localhost:4321/*',
+  ]);
+  assert.deepEqual(patterns('brave://extensions/'), ['This page: brave://extensions/', 'Whole site: brave://extensions/*']);
+  for (const url of ['file:///home/terry/a.html', 'about:blank', 'not a url', '']) assert.deepEqual(suggest(url), []);
+  // Every suggestion is a valid rule that matches the URL it came from.
+  for (const url of ['https://github.com/a/b/pull/1', 'https://app.contentstack.com/#!/stack/blt1/x', 'https://www.petercremerna.com/about/team']) {
+    for (const { pattern } of suggest(url)) assert.equal(compile(pattern)(url), true, pattern);
+  }
+});
+
+test('addPattern appends to an existing group or adds a new last group', () => {
+  const { addPattern } = globalThis.UrlRules;
+  const rules = [
+    { id: 'a', groupName: 'CR', patterns: 'https://www.petercremerna.com/*\n\n' },
+    { id: 'b', groupName: 'MI', patterns: '' },
+  ];
+  assert.deepEqual(addPattern(rules, ' CR ', 'https://github.com/x/y/*', 'n'), [
+    { id: 'a', groupName: 'CR', patterns: 'https://www.petercremerna.com/*\nhttps://github.com/x/y/*' },
+    { id: 'b', groupName: 'MI', patterns: '' },
+  ]);
+  assert.deepEqual(addPattern(rules, 'MI', 'https://miamioh.edu/*', 'n')[1].patterns, 'https://miamioh.edu/*');
+  assert.deepEqual(addPattern(rules, 'SP', 'https://example.com/*', 'n').at(-1), { id: 'n', groupName: 'SP', patterns: 'https://example.com/*' });
+  assert.equal(rules[0].patterns, 'https://www.petercremerna.com/*\n\n', 'input rules are not changed');
+});

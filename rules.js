@@ -100,5 +100,54 @@ globalThis.UrlRules = (() => {
       } catch { /* Ignore invalid rules from older versions or other devices. */ }
     }
   }
-  return { compile, firstMatch, parsePatterns, toGroups };
+  // Wildcards the popup offers for a tab's URL, narrowest first. Returns an
+  // empty list for URLs that rules cannot target, such as file:// pages.
+  function suggest(value) {
+    let url;
+    try { url = new URL(value); } catch { return []; }
+    const scheme = url.protocol.slice(0, -1);
+    if (!['http', 'https', 'chrome-extension', 'chrome', 'brave'].includes(scheme) || !url.host) return [];
+    const base = `${scheme}://${url.host}`;
+    // Keep single-page app routes such as Contentstack's #!/stack/<id>/...
+    const route = /^#!?\//.test(url.hash) ? url.hash.slice(1) : '';
+    const page = `${base}${url.pathname}${route ? `#${route}` : ''}`;
+    const presets = [{ label: 'This page', pattern: page }];
+    const section = sectionPattern(url, base, route);
+    if (section) presets.push(section);
+    presets.push({ label: 'Whole site', pattern: `${base}/*` });
+    return presets.filter((preset, index) => presets.findIndex((other) => other.pattern === preset.pattern) === index);
+  }
+
+  function sectionPattern(url, base, route) {
+    if (route) {
+      const bang = route.startsWith('!') ? '!' : '';
+      const parts = route.replace(/^!?\//, '').split('/').filter(Boolean);
+      if (!parts.length) return null;
+      const kept = parts.slice(0, parts[0] === 'stack' ? 2 : 1);
+      return { label: parts[0] === 'stack' ? 'This stack' : 'This section', pattern: `${base}${url.pathname}#${bang}/${kept.join('/')}/*` };
+    }
+    const parts = url.pathname.split('/').filter(Boolean);
+    if (!parts.length) return null;
+    if (url.hostname === 'github.com' && parts.length >= 2) {
+      return { label: 'This repo', pattern: `${base}/${parts[0]}/${parts[1]}/*` };
+    }
+    if (url.hostname.endsWith('basecamp.com') && ['buckets', 'projects'].includes(parts[1]) && parts.length >= 3) {
+      return { label: 'This project', pattern: `${base}/${parts.slice(0, 3).join('/')}/*` };
+    }
+    return { label: 'This section', pattern: `${base}/${parts[0]}/*` };
+  }
+
+  // Append a wildcard to the named group, or add the group at the end (lowest
+  // priority). Returns rules in the Options page layout.
+  function addPattern(rules, groupName, pattern, newId) {
+    const name = groupName.trim();
+    const groups = toGroups(rules).map((group) => ({ ...group }));
+    const existing = groups.find((group) => group.groupName.trim() === name);
+    if (!existing) return [...groups, { id: newId, groupName: name, patterns: pattern }];
+    const kept = existing.patterns.replace(/\s+$/, '');
+    existing.patterns = kept ? `${kept}\n${pattern}` : pattern;
+    return groups;
+  }
+
+  return { addPattern, compile, firstMatch, parsePatterns, suggest, toGroups };
 })();

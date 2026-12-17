@@ -55,7 +55,22 @@ it keeps the first expanded group it finds in that window.
 
 ## URL rules
 
-Click the extension icon to manage URL rules. You can also right-click it and choose **Options**.
+Right-click the extension icon and choose **Options** to manage URL rules, or
+click **All rules** in the icon's popup.
+
+### Add the current tab from the icon
+
+Click the extension icon to add a wildcard for the current tab without opening
+the Options page. The popup shows whether a rule already matches the tab, then
+suggests a wildcard: **This page**, a section such as **This repo** on GitHub,
+**This project** on Basecamp, or **This stack** on Contentstack, and **Whole
+site**. You can edit the wildcard before saving. Pick a group from your rules or
+your open tab groups, or name a new group, which is added last in the list.
+**Move this tab now** places the tab right away using the same rules as new
+tabs. The popup explains when a wildcard is invalid, already in that group, or
+would lose to a group higher in the list. An open Options page picks up the new
+wildcard unless it has unsaved edits.
+
 Add a group name and list one URL wildcard per line, then click **Save changes**.
 Start a line with `#` to disable it; remove `#` to enable it again. Blank lines
 are ignored. You can edit or delete groups and move them up or down. The first
@@ -150,6 +165,8 @@ The extension uses Manifest V3 and a background service worker:
 - `chrome.storage.local` keeps the activity log.
 - `rules.js` shares URL-pattern validation and matching with the Options page.
 - `options.html`, `options.css`, and `options.js` provide the rule editor.
+- `popup.html`, `popup.css`, and `popup.js` provide the icon's popup that adds
+  the current tab's URL to a group.
 - `manifest.json` declares the service worker, permissions, and extension icons.
 - `icon.svg` is the editable source for the PNG files in `icons/`.
 

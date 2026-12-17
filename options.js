@@ -146,5 +146,18 @@ document.querySelector('#log-clear').addEventListener('click', async () => {
 });
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.activityLog) showLog();
+  // The icon's popup can add wildcards while this page is open.
+  if (area === 'sync' && changes.urlRules) {
+    const incoming = UrlRules.toGroups(changes.urlRules.newValue ?? []);
+    if (JSON.stringify(incoming) === JSON.stringify(readRules())) return;
+    if (dirty) {
+      message('Rules changed in another window. Saving here replaces those changes. Reload to see them.', true);
+      return;
+    }
+    list.replaceChildren();
+    incoming.forEach(addRule);
+    refresh();
+    message('Rules updated from another window.');
+  }
 });
 showLog();
